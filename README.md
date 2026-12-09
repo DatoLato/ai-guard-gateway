@@ -15,7 +15,8 @@
   можно переопределить через `UPSTREAM_BASE_URL`.
 - **Guardrails-пайплайн** (интерфейс `Filter`): PII-фильтр маскирует email,
   телефоны РФ и карты в `user`/`system`-сообщениях до отправки провайдеру;
-  `guardrails.ErrBlocked` — заготовка блокирующих фильтров.
+  `guardrails.ErrBlocked`/`BlockedError` — блокирующие фильтры: эвристическая
+  детекция промпт-инъекций (`InjectionFilter`) с режимами `log`/`block`.
 - **Аутентификация**: `AUTH_MODE=static` (ключи из `API_KEYS`) или `db`
   (таблица `api_keys`; в БД только sha256-хеш, доступ через репозиторий).
 - **Репозитории на go-jet**: `internal/repo` — типизированные запросы без
@@ -29,12 +30,48 @@
   или в stdout, если БД не задана.
 - Ключ провайдера (`UPSTREAM_API_KEY`) никогда не покидает шлюз.
 
+## Блокирующие фильтры: детекция промпт-инъекций
+
+- **Эвристика** (`internal/guardrails/injection.go`): взвешенный скоринг правил
+  в user-сообщениях — прямые оверрайды EN/RU, выуживание системного промпта,
+  структурные маркеры (`<|im_start|>`, `</system>`), обфускация (zero-width,
+  base64) и попытки эксфильтрации секретов (URL + ключ/пароль).
+- **Два режима** (`GUARDRAILS_MODE`):
+  - `log` (по умолчанию) — shadow mode: решения пишутся в аудит, запросы проходят;
+  - `block` — при превышении порога `GUARDRAILS_INJECTION_THRESHOLD` (суммарный
+    вес правил, по умолчанию 2.0) запрос отклоняется с 400 и перечнем правил.
+- Системные промпты фильтр не сканирует (высокий риск ложных срабатываний);
+  tool-выводы и RAG-контекст — следующий этап (indirect injection).
+- Аудит: колонки `request_logs.blocked_reason` и `request_logs.guardrails_mode`
+  (миграция `0002_guardrails.sql`).
+- Следующий шаг по классификатору: Python-сайдкар с Llama Prompt Guard 2 86M
+  (multilingual) и слияние эвристик с ML-скорингом.
+
+## Блокирующие фильтры: детекция промпт-инъекций
+
+- **Эвристика** (`internal/guardrails/injection.go`): взвешенный скоринг правил
+  в user-сообщениях — прямые оверрайды EN/RU, выуживание системного промпта,
+  структурные маркеры (`<|im_start|>`, `</system>`), обфускация (zero-width,
+  base64) и попытки эксфильтрации секретов (URL + ключ/пароль).
+- **Два режима** (`GUARDRAILS_MODE`):
+  - `log` (по умолчанию) — shadow mode: решения пишутся в аудит, запросы проходят;
+  - `block` — при превышении порога `GUARDRAILS_INJECTION_THRESHOLD` (суммарный
+    вес правил, по умолчанию 2.0) запрос отклоняется с 400 и перечнем правил.
+- Системные промпты фильтр не сканирует (высокий риск ложных срабатываний);
+  tool-выводы и RAG-контекст — следующий этап (indirect injection).
+- Аудит: колонки `request_logs.blocked_reason` и `request_logs.guardrails_mode`
+  (миграция `0002_guardrails.sql`).
+- Следующий шаг по классификатору: Python-сайдкар с Llama Prompt Guard 2 86M
+  (multilingual) и слияние эвристик с ML-скорингом.
+
 ## Структура
 
 ```
 cmd/gateway/          точка входа: конфиг, миграции, провайдер, middleware, запуск
 internal/config/      конфигурация из переменных окружения
-internal/guardrails/  Filter-интерфейс, Pipeline, PII-фильтр
+internal/guardrails/  Filter-интерфейс, Pipeline, PII-фильтр,
+                      эвристика промпт-инъекций (BlockedError, Decision),
+                      эвристика промпт-инъекций (BlockedError, Decision)
 internal/middleware/  аутентификация (static/db) и rate limit для gin
 internal/migrations/  embedded .sql-миграции + мигратор
 internal/repo/        репозитории на go-jet (api_keys)

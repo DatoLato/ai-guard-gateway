@@ -1,6 +1,7 @@
 package server
 
 import (
+	"ai-guard-gateway/internal/config"
 	"ai-guard-gateway/internal/guardrails"
 	"ai-guard-gateway/internal/server/delivery/http"
 	"ai-guard-gateway/internal/server/service"
@@ -15,10 +16,12 @@ type Module struct {
 	service *service.ChatService
 }
 
-func New(r *gin.Engine, p provider.Provider, auditStore *audit.Store) (*Module, error) {
-	// Собираем guardrails-пайплайн
+func New(r *gin.Engine, p provider.Provider, auditStore *audit.Store, cfg *config.Config) (*Module, error) {
+	// Собираем guardrails-пайплайн: PII-маскирование + эвристика промпт-инъекций.
+	// Инъекционный фильтр сканирует только user-сообщения; режим и порог — конфиг.
 	piiFilter := guardrails.NewPIIFilter()
-	pipeline := guardrails.NewPipeline(piiFilter)
+	injectionFilter := guardrails.NewInjectionFilter(cfg.InjectionThreshold)
+	pipeline := guardrails.NewPipeline(cfg.GuardrailsMode, piiFilter, injectionFilter)
 
 	// Собираем сервис
 	chatService := service.NewChatService(pipeline, p)

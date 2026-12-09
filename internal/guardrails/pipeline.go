@@ -5,8 +5,13 @@ import (
 	"errors"
 )
 
+// Режимы работы пайплайна.
+const (
+	ModeLog   = "log"   // решения только фиксируются (shadow mode)
+	ModeBlock = "block" // блокирующие фильтры реально останавливают запрос
+)
+
 // ErrBlocked — сигнал блокирующего фильтра: запрос не пропускаем.
-// В будущих фазах сюда лягут детекция промпт-инъекций и политики.
 var ErrBlocked = errors.New("guardrails: запрос заблокирован")
 
 // Filter — интерфейс для любого фильтра
@@ -16,23 +21,72 @@ type Filter interface {
 	Process(ctx context.Context, text string) (string, bool, error)
 }
 
-// Pipeline — цепочка фильтров
+// Pipeline — цепочка фильтров с режимом block/log.
 type Pipeline struct {
 	filters []Filter
+	Mode    string
 }
 
-func NewPipeline(filters ...Filter) *Pipeline {
-	return &Pipeline{filters: filters}
+func NewPipeline(mode string, filters ...Filter) *Pipeline {
+	if mode != ModeBlock {
+		mode = ModeLog
+	}
+	return &Pipeline{filters: filters, Mode: mode}
 }
 
+func appliesTo(f Filter, role string) bool {
+	if sf, ok := f.(ScopedFilter); ok {
+		for _, r := range sf.Scope() {
+			if r == role {
+				return true
+			}
+		}
+		return false
+	}
+	return true
+}
+
+// Process — совместимый вход: текст трактуется как user-сообщение.
 func (p *Pipeline) Process(ctx context.Context, text string) (string, error) {
+	out, _, err := p.ProcessMessage(ctx, "user", text)
+	return out, err
+}
+
+// ProcessMessage — прогон одного сообщения с учётом роли.
+// Возвращает очищенный текст, решение guardrails и ошибку.
+// BlockedError возвращается только в режиме block; в режиме log
+// срабатывания остаются в decision для аудита.
+func (p *Pipeline) ProcessMessage(ctx context.Context, role, text string) (string, *Decision, error) {
+	decision := &Decision{Mode: p.Mode}
 	current := text
 	for _, f := range p.filters {
+		if !appliesTo(f, role) {
+			continue
+		}
+		if bf, ok := f.(BlockingFilter); ok {
+			blocked, patterns := bf.Decide(current)
+			for _, pat := range patterns {
+				decision.Detections = append(decision.Detections, Detection{Filter: f.Name(), Pattern: pat})
+			}
+			if blocked {
+				decision.Blocked = true
+			}
+		}
 		out, _, err := f.Process(ctx, current)
 		if err != nil {
-			return "", err // например, если сработал блокирующий фильтр
+			return "", decision, err
 		}
 		current = out
 	}
-	return current, nil
+	if decision.Blocked && p.Mode == ModeBlock {
+		name := "guardrails"
+		for _, det := range decision.Detections {
+			if det.Filter != "" {
+				name = det.Filter
+				break
+			}
+		}
+		return "", decision, &BlockedError{FilterName: name, Reason: decision.Summary()}
+	}
+	return current, decision, nil
 }

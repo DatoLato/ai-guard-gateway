@@ -16,18 +16,19 @@ func NewChatService(pipeline *guardrails.Pipeline, provider provider.Provider) *
 	return &ChatService{pipeline: pipeline, provider: provider}
 }
 
-func (s *ChatService) ProcessAndChat(ctx context.Context, req *provider.Request) (*provider.Response, error) {
-	// 1. Прогон через guardrails
+// ProcessAndChat прогоняет сообщения через guardrails и вызывает провайдера.
+// Решение guardrails возвращается отдельно: даже при ошибке блокировки
+// (или в shadow-режиме) оно доступно вызывающему для аудита.
+func (s *ChatService) ProcessAndChat(ctx context.Context, req *provider.Request) (*provider.Response, *guardrails.Decision, error) {
+	agg := &guardrails.Decision{Mode: s.pipeline.Mode}
 	for i, msg := range req.Messages {
-		if msg.Role == "user" || msg.Role == "system" {
-			cleanText, err := s.pipeline.Process(ctx, msg.Content)
-			if err != nil {
-				return nil, err
-			}
-			req.Messages[i].Content = cleanText
+		clean, d, err := s.pipeline.ProcessMessage(ctx, msg.Role, msg.Content)
+		if err != nil {
+			return nil, agg, err
 		}
+		agg.MergeMessage(d, i)
+		req.Messages[i].Content = clean
 	}
-
-	// 2. Вызов провайдера
-	return s.provider.Chat(ctx, req)
+	resp, err := s.provider.Chat(ctx, req)
+	return resp, agg, err
 }

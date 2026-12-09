@@ -64,14 +64,14 @@ func main() {
 	}
 	r.Use(authMW, middleware.RateLimit(cfg.RateLimitRPS, cfg.RateLimitBurst))
 
-	if _, err := server.New(r, prov, auditStore); err != nil {
+	if _, err := server.New(r, prov, auditStore, &cfg); err != nil {
 		log.Fatalf("инициализация сервера: %v", err)
 	}
 
 	srv := &http.Server{Addr: cfg.ListenAddr, Handler: r, ReadHeaderTimeout: 10 * time.Second}
 	go func() {
-		log.Printf("шлюз слушает %s | провайдер=%s | auth=%s | rate=%.2f rps/burst=%d",
-			cfg.ListenAddr, prov.Name(), cfg.AuthMode, cfg.RateLimitRPS, cfg.RateLimitBurst)
+		log.Printf("шлюз слушает %s | провайдер=%s | auth=%s | rate=%.2f rps/burst=%d | guardrails=%s",
+			cfg.ListenAddr, prov.Name(), cfg.AuthMode, cfg.RateLimitRPS, cfg.RateLimitBurst, cfg.GuardrailsMode)
 		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 			log.Fatalf("сервер упал: %v", err)
 		}

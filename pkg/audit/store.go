@@ -21,6 +21,8 @@ type Entry struct {
 	CompletionTokens int
 	DurationMs       int64
 	Error            string
+	GuardrailsMode   string // "log" | "block"
+	BlockedReason    string // список сработавших правил guardrails
 }
 
 type Store struct{ db *sql.DB }
@@ -52,6 +54,7 @@ func (s *Store) LogRequest(ctx context.Context, e Entry) {
 			"key": e.ApiKeyID, "path": e.Path, "model": e.Model, "status": e.StatusCode,
 			"prompt_tokens": e.PromptTokens, "completion_tokens": e.CompletionTokens,
 			"duration_ms": e.DurationMs, "error": e.Error,
+			"guardrails_mode": e.GuardrailsMode, "blocked_reason": e.BlockedReason,
 		}); err == nil {
 			log.Println(string(b))
 		}
@@ -65,11 +68,19 @@ func (s *Store) LogRequest(ctx context.Context, e Entry) {
 	if e.Error != "" {
 		errText = e.Error
 	}
+	var mode any
+	if e.GuardrailsMode != "" {
+		mode = e.GuardrailsMode
+	}
+	var blocked any
+	if e.BlockedReason != "" {
+		blocked = e.BlockedReason
+	}
 	_, err := s.db.ExecContext(ctx, `INSERT INTO request_logs
-		(api_key_id, path, model, status_code, prompt_tokens, completion_tokens, duration_ms, error)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
+		(api_key_id, path, model, status_code, prompt_tokens, completion_tokens, duration_ms, error, guardrails_mode, blocked_reason)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
 		keyID, e.Path, e.Model, e.StatusCode,
-		e.PromptTokens, e.CompletionTokens, e.DurationMs, errText)
+		e.PromptTokens, e.CompletionTokens, e.DurationMs, errText, mode, blocked)
 	if err != nil {
 		log.Printf("не удалось записать лог запроса: %v", err)
 	}

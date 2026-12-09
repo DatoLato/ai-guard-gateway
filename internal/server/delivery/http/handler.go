@@ -57,17 +57,37 @@ func (h *Handler) Chat(c *gin.Context) {
 		}
 	}
 
-	resp, err := h.chatService.ProcessAndChat(c.Request.Context(), providerReq)
+	resp, decision, err := h.chatService.ProcessAndChat(c.Request.Context(), providerReq)
 
 	entry := audit.Entry{
-		ApiKeyID:   middleware.KeyID(c),
-		Path:       c.FullPath(),
-		Model:      req.Model,
-		StatusCode: http.StatusOK,
+		ApiKeyID:       middleware.KeyID(c),
+		Path:           c.FullPath(),
+		Model:          req.Model,
+		StatusCode:     http.StatusOK,
+		GuardrailsMode: guardrails.ModeLog,
+	}
+	if decision != nil {
+		entry.GuardrailsMode = decision.Mode
+		entry.BlockedReason = decision.Summary()
 	}
 
 	if err != nil {
+		var blockedErr *guardrails.BlockedError
+		if errors.As(err, &blockedErr) {
+			entry.StatusCode = http.StatusBadRequest
+			entry.Error = err.Error()
+			h.audit.LogRequest(c.Request.Context(), entry)
+			c.JSON(http.StatusBadRequest, gin.H{
+				"error": gin.H{
+					"message": "Request blocked by guardrails: " + blockedErr.Reason,
+					"type":    "blocked",
+					"filter":  blockedErr.FilterName,
+				},
+			})
+			return
+		}
 		if errors.Is(err, guardrails.ErrBlocked) {
+			// Блокировка без деталей — например, из кастомного фильтра.
 			entry.StatusCode = http.StatusBadRequest
 			entry.Error = err.Error()
 			h.audit.LogRequest(c.Request.Context(), entry)

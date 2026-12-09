@@ -14,28 +14,42 @@ var providerDefaults = map[string]string{
 	"moonshot": "https://api.moonshot.cn/v1",
 }
 
+// Режимы guardrails.
+const (
+	GuardrailsModeLog   = "log"
+	GuardrailsModeBlock = "block"
+)
+
 type Config struct {
-	ListenAddr      string
-	ProviderName    string // "mock" | "openai" | "kimi"
-	UpstreamBaseURL string
-	UpstreamAPIKey  string
-	DatabaseURL     string
-	AuthMode        string // "static" | "db"
-	StaticKeys      []string
-	RateLimitRPS    float64
-	RateLimitBurst  int
+	ListenAddr         string
+	ProviderName       string // "mock" | "openai" | "kimi"
+	UpstreamBaseURL    string
+	UpstreamAPIKey     string
+	DatabaseURL        string
+	AuthMode           string // "static" | "db"
+	StaticKeys         []string
+	RateLimitRPS       float64
+	RateLimitBurst     int
+	GuardrailsMode     string // "log" | "block"
+	InjectionThreshold float64
 }
 
 func Load() Config {
 	c := Config{
-		ListenAddr:      getenv("LISTEN_ADDR", ":8080"),
-		ProviderName:    strings.ToLower(getenv("PROVIDER", "")),
-		UpstreamBaseURL: os.Getenv("UPSTREAM_BASE_URL"),
-		UpstreamAPIKey:  os.Getenv("UPSTREAM_API_KEY"),
-		DatabaseURL:     os.Getenv("DATABASE_URL"),
-		AuthMode:        getenv("AUTH_MODE", "static"),
-		RateLimitRPS:    getFloat("RATE_LIMIT_RPS", 5),
-		RateLimitBurst:  getInt("RATE_LIMIT_BURST", 20),
+		ListenAddr:         getenv("LISTEN_ADDR", ":8080"),
+		ProviderName:       strings.ToLower(getenv("PROVIDER", "")),
+		UpstreamBaseURL:    os.Getenv("UPSTREAM_BASE_URL"),
+		UpstreamAPIKey:     os.Getenv("UPSTREAM_API_KEY"),
+		DatabaseURL:        os.Getenv("DATABASE_URL"),
+		AuthMode:           getenv("AUTH_MODE", "static"),
+		RateLimitRPS:       getFloat("RATE_LIMIT_RPS", 5),
+		RateLimitBurst:     getInt("RATE_LIMIT_BURST", 20),
+		GuardrailsMode:     strings.ToLower(getenv("GUARDRAILS_MODE", GuardrailsModeLog)),
+		InjectionThreshold: getFloat("GUARDRAILS_INJECTION_THRESHOLD", 2.0),
+	}
+
+	if c.GuardrailsMode != GuardrailsModeBlock {
+		c.GuardrailsMode = GuardrailsModeLog
 	}
 
 	// Выбор провайдера: без ключа — mock; с ключом без явного PROVIDER — openai.

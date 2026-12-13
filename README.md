@@ -15,8 +15,8 @@
   можно переопределить через `UPSTREAM_BASE_URL`.
 - **Guardrails-пайплайн** (интерфейс `Filter`): PII-фильтр маскирует email,
   телефоны РФ и карты в `user`/`system`-сообщениях до отправки провайдеру;
-  `guardrails.ErrBlocked`/`BlockedError` — блокирующие фильтры: эвристическая
-  детекция промпт-инъекций (`InjectionFilter`) с режимами `log`/`block`.
+  `guardrails.ErrBlocked`/`BlockedError` — блокирующие фильтры: эвристики +
+  ML-скорер (`InjectionFilter` + сайдкар `classifier/`) с режимами `log`/`block`.
 - **Аутентификация**: `AUTH_MODE=static` (ключи из `API_KEYS`) или `db`
   (таблица `api_keys`; в БД только sha256-хеш, доступ через репозиторий).
 - **Репозитории на go-jet**: `internal/repo` — типизированные запросы без
@@ -64,13 +64,37 @@
 - Следующий шаг по классификатору: Python-сайдкар с Llama Prompt Guard 2 86M
   (multilingual) и слияние эвристик с ML-скорингом.
 
+## Этап 2: ML-классификатор (Python-сайдкар)
+
+- **Сайдкар `classifier/`**: FastAPI + transformers, `POST /classify` ->
+  `{"score": 0..1}`. По умолчанию `meta-llama/Llama-Prompt-Guard-2-86M`
+  (multilingual; нужен HF_TOKEN с принятой лицензией Llama Community License).
+  Модель идёт к модели: `HF_MODEL_ID` можно заменить на
+  `protectai/deberta-v3-base-prompt-injection-v2` (EN, Apache 2.0, без токена).
+- **Режим STUB=1**: детерминированный заглушечный скорер без загрузки весов —
+  для интеграционных тестов шлюза и CI без ML-зависимостей.
+- **Слияние решений** (Go, `InjectionFilter.WithOracle`):
+  - `score >= GUARDRAILS_INJECTION_ML_BLOCK` (0.9) — блокировка сразу (`ml_high`);
+  - `0.5 <= score < mlBlock` — бонус к эвристическому весу:
+    `bonus = (score - 0.5) / 0.4 * 2.0` (`ml_boost_<score>`), т.е. уверенная
+    модель снижает порог эвристик;
+  - ниже 0.5 — без эффекта.
+- **Fail-open**: сайдкар недоступен или медленнее `INJECTION_CLASSIFIER_TIMEOUT_MS`
+  (2 с) — работают эвристики. Circuit breaker: 5 подряд неудач открывают
+  на 30 с, чтобы не долбить мёртвый сервис.
+- Длинные тексты: окна по 512 токенов с перекрытием, максимум скоринга по окнам.
+- Важно: детекторы не панацея — на агентских бенчмарках (AgentDojo) даже
+  сильные модели дают ~69% детекции, поэтому block-режим стоит включать после
+  накопления shadow-статистики.
+
 ## Структура
 
 ```
 cmd/gateway/          точка входа: конфиг, миграции, провайдер, middleware, запуск
 internal/config/      конфигурация из переменных окружения
 internal/guardrails/  Filter-интерфейс, Pipeline, PII-фильтр,
-                      эвристика промпт-инъекций (BlockedError, Decision),
+                      эвристика промпт-инъекций + ML-скорер (BlockedError, Decision, MLOracle)
+classifier/           Python-сайдкар ML-классификатора (FastAPI, STUB-режим),
                       эвристика промпт-инъекций (BlockedError, Decision)
 internal/middleware/  аутентификация (static/db) и rate limit для gin
 internal/migrations/  embedded .sql-миграции + мигратор

@@ -1,0 +1,6 @@
+# Инференс модели (не нужен при STUB=1)
+torch>=2.2
+transformers>=4.44
+# Сервис
+fastapi>=0.111
+uvicorn[standard]>=0.30

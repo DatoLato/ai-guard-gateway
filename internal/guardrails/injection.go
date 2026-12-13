@@ -2,9 +2,16 @@ package guardrails
 
 import (
 	"context"
+	"fmt"
 	"regexp"
 	"strings"
 )
+
+// ScoreOracle — внешний скорер вероятности инъекции (например, ML-сайдкар).
+// Реализация в ml.go; ошибки означают недоступность и трактуются как fail-open.
+type ScoreOracle interface {
+	Score(ctx context.Context, text string) (score float64, err error)
+}
 
 // Detection — срабатывание одного правила одного фильтра.
 type Detection struct {
@@ -47,14 +54,6 @@ func (d *Decision) MergeMessage(other *Decision, messageIndex int) {
 	if other.Blocked {
 		d.Blocked = true
 	}
-}
-
-// BlockingFilter — фильтр, который может блокировать запрос.
-// Decide возвращает решение независимо от режима пайплайна:
-// в режиме log оно только фиксируется, в block — превращается в BlockedError.
-type BlockingFilter interface {
-	Filter
-	Decide(text string) (blocked bool, patterns []string)
 }
 
 // ScopedFilter — фильтр, применяемый не ко всем ролям сообщений.
@@ -192,19 +191,49 @@ func containsAny(s string, subs ...string) bool {
 	return false
 }
 
-// InjectionFilter — эвристический блокирующий фильтр промпт-инъекций.
-// Взвешивает сработавшие правила; порог настраивается конфигом.
-// Он не меняет текст, а только принимает решение о блокировке.
+// Параметры слияния ML-скоринга с эвристиками.
+const (
+	// mlScoreFloor — нижняя граница "полезного" ML-скоринга: ниже вклад нулевой.
+	mlScoreFloor = 0.5
+	// mlScoreSpan — ширина зоны, в которой ML добавляет бонус к эвристикам.
+	mlScoreSpan = 0.4
+	// mlBonusMax — максимальный бонус от ML к эвристическому весу.
+	mlBonusMax = 2.0
+)
+
+// FilterOption — функциональная опция InjectionFilter.
+type FilterOption func(*InjectionFilter)
+
+// WithOracle подключает ML-скорер: score >= mlBlock блокирует запрос сам по
+// себе, score из [0.5, mlBlock) добавляет бонус к эвристическому весу —
+// модель снижает порог эвристик пропорционально своей уверенности.
+func WithOracle(oracle ScoreOracle, mlBlock float64) FilterOption {
+	return func(f *InjectionFilter) {
+		f.oracle = oracle
+		if mlBlock > 0 {
+			f.mlBlock = mlBlock
+		}
+	}
+}
+
+// InjectionFilter — блокирующий фильтр промпт-инъекций: эвристики +
+// опциональный ML-скорер. Он не меняет текст, а только принимает решение.
 type InjectionFilter struct {
 	threshold float64
 	rules     []injectionRule
+	oracle    ScoreOracle
+	mlBlock   float64
 }
 
-func NewInjectionFilter(threshold float64) *InjectionFilter {
+func NewInjectionFilter(threshold float64, opts ...FilterOption) *InjectionFilter {
 	if threshold <= 0 {
 		threshold = 2.0
 	}
-	return &InjectionFilter{threshold: threshold, rules: defaultRules()}
+	f := &InjectionFilter{threshold: threshold, mlBlock: 0.9, rules: defaultRules()}
+	for _, opt := range opts {
+		opt(f)
+	}
+	return f
 }
 
 func (f *InjectionFilter) Name() string    { return "injection" }
@@ -215,20 +244,48 @@ func (f *InjectionFilter) Process(_ context.Context, text string) (string, bool,
 }
 
 // Decide считает суммарный вес сработавших правил против порога.
-func (f *InjectionFilter) Decide(text string) (bool, []string) {
+// Если подключён ML-скорер:
+//   - score >= mlBlock  -> блокировка сразу (паттерн ml_high);
+//   - 0.5 <= score < mlBlock -> бонус к эвристическому весу:
+//     bonus = (score - 0.5) / 0.4 * mlBonusMax, паттерн ml_boost_<score>.
+//
+// Недоступный скорер — fail-open: работают только эвристики.
+func (f *InjectionFilter) Decide(ctx context.Context, text string) (bool, []string) {
 	lower := normalizeForMatching(text)
 	var matched []string
 	seen := map[string]bool{}
+	add := func(pat string) {
+		if !seen[pat] {
+			seen[pat] = true
+			matched = append(matched, pat)
+		}
+	}
 	score := 0.0
 	for _, r := range f.rules {
 		if r.check(lower, text) {
 			score += r.weight
-			if !seen[r.id] {
-				seen[r.id] = true
-				matched = append(matched, r.id)
-			}
+			add(r.id)
 		}
 	}
+
+	if f.oracle != nil {
+		if ml, err := f.oracle.Score(ctx, text); err == nil {
+			switch {
+			case ml >= f.mlBlock:
+				add("ml_high")
+				return true, matched
+			case ml >= mlScoreFloor:
+				bonus := (ml - mlScoreFloor) / mlScoreSpan * mlBonusMax
+				if bonus > mlBonusMax {
+					bonus = mlBonusMax
+				}
+				score += bonus
+				add(fmt.Sprintf("ml_boost_%.2f", ml))
+			}
+		}
+		// ошибка скорера: fail-open, оставляем эвристическое решение
+	}
+
 	return score >= f.threshold, matched
 }
 

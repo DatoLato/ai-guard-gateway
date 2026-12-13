@@ -23,10 +23,10 @@ func (s *ChatService) ProcessAndChat(ctx context.Context, req *provider.Request)
 	agg := &guardrails.Decision{Mode: s.pipeline.Mode}
 	for i, msg := range req.Messages {
 		clean, d, err := s.pipeline.ProcessMessage(ctx, msg.Role, msg.Content)
+		agg.MergeMessage(d, i)
 		if err != nil {
 			return nil, agg, err
 		}
-		agg.MergeMessage(d, i)
 		req.Messages[i].Content = clean
 	}
 	resp, err := s.provider.Chat(ctx, req)

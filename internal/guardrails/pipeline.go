@@ -21,6 +21,14 @@ type Filter interface {
 	Process(ctx context.Context, text string) (string, bool, error)
 }
 
+// BlockingFilter — фильтр, который может блокировать запрос.
+// Decide возвращает решение независимо от режима пайплайна:
+// в режиме log оно только фиксируется, в block — превращается в BlockedError.
+type BlockingFilter interface {
+	Filter
+	Decide(ctx context.Context, text string) (blocked bool, patterns []string)
+}
+
 // Pipeline — цепочка фильтров с режимом block/log.
 type Pipeline struct {
 	filters []Filter
@@ -64,7 +72,7 @@ func (p *Pipeline) ProcessMessage(ctx context.Context, role, text string) (strin
 			continue
 		}
 		if bf, ok := f.(BlockingFilter); ok {
-			blocked, patterns := bf.Decide(current)
+			blocked, patterns := bf.Decide(ctx, current)
 			for _, pat := range patterns {
 				decision.Detections = append(decision.Detections, Detection{Filter: f.Name(), Pattern: pat})
 			}

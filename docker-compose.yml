@@ -26,6 +26,11 @@ services:
       RATE_LIMIT_BURST: "20"
       GUARDRAILS_MODE: "${GUARDRAILS_MODE:-log}"
       GUARDRAILS_INJECTION_THRESHOLD: "${GUARDRAILS_INJECTION_THRESHOLD:-2.0}"
+      INJECTION_CLASSIFIER_URL: "http://classifier:8090/classify"
+      GUARDRAILS_INJECTION_ML_BLOCK: "${GUARDRAILS_INJECTION_ML_BLOCK:-0.9}"
+      INJECTION_CLASSIFIER_TIMEOUT_MS: "${INJECTION_CLASSIFIER_TIMEOUT_MS:-2000}"
+      GUARDRAILS_MODE: "${GUARDRAILS_MODE:-log}"
+      GUARDRAILS_INJECTION_THRESHOLD: "${GUARDRAILS_INJECTION_THRESHOLD:-2.0}"
       GUARDRAILS_MODE: "${GUARDRAILS_MODE:-log}"
       GUARDRAILS_INJECTION_THRESHOLD: "${GUARDRAILS_INJECTION_THRESHOLD:-2.0}"
     ports:
@@ -33,6 +38,26 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+      classifier:
+        condition: service_healthy
+
+  classifier:
+    build: ./classifier
+    environment:
+      HF_MODEL_ID: "meta-llama/Llama-Prompt-Guard-2-86M"
+      HF_TOKEN: "${HF_TOKEN:-}"
+      STUB: "${CLASSIFIER_STUB:-0}"
+    volumes:
+      - hf_cache:/models
+    ports:
+      - "8090:8090"
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8090/healthz')\""]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 120s
 
 volumes:
   pgdata:
+  hf_cache:

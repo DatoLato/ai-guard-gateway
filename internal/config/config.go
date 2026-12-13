@@ -21,31 +21,37 @@ const (
 )
 
 type Config struct {
-	ListenAddr         string
-	ProviderName       string // "mock" | "openai" | "kimi"
-	UpstreamBaseURL    string
-	UpstreamAPIKey     string
-	DatabaseURL        string
-	AuthMode           string // "static" | "db"
-	StaticKeys         []string
-	RateLimitRPS       float64
-	RateLimitBurst     int
-	GuardrailsMode     string // "log" | "block"
-	InjectionThreshold float64
+	ListenAddr             string
+	ProviderName           string // "mock" | "openai" | "kimi"
+	UpstreamBaseURL        string
+	UpstreamAPIKey         string
+	DatabaseURL            string
+	AuthMode               string // "static" | "db"
+	StaticKeys             []string
+	RateLimitRPS           float64
+	RateLimitBurst         int
+	GuardrailsMode         string // "log" | "block"
+	InjectionThreshold     float64
+	InjectionClassifierURL string  // URL ML-сайдкара, пусто — без ML
+	InjectionMLBlock       float64 // порог самостоятельной блокировки ML
+	InjectionMLTimeoutMs   int     // таймаут вызова сайдкара
 }
 
 func Load() Config {
 	c := Config{
-		ListenAddr:         getenv("LISTEN_ADDR", ":8080"),
-		ProviderName:       strings.ToLower(getenv("PROVIDER", "")),
-		UpstreamBaseURL:    os.Getenv("UPSTREAM_BASE_URL"),
-		UpstreamAPIKey:     os.Getenv("UPSTREAM_API_KEY"),
-		DatabaseURL:        os.Getenv("DATABASE_URL"),
-		AuthMode:           getenv("AUTH_MODE", "static"),
-		RateLimitRPS:       getFloat("RATE_LIMIT_RPS", 5),
-		RateLimitBurst:     getInt("RATE_LIMIT_BURST", 20),
-		GuardrailsMode:     strings.ToLower(getenv("GUARDRAILS_MODE", GuardrailsModeLog)),
-		InjectionThreshold: getFloat("GUARDRAILS_INJECTION_THRESHOLD", 2.0),
+		ListenAddr:             getenv("LISTEN_ADDR", ":8080"),
+		ProviderName:           strings.ToLower(getenv("PROVIDER", "")),
+		UpstreamBaseURL:        os.Getenv("UPSTREAM_BASE_URL"),
+		UpstreamAPIKey:         os.Getenv("UPSTREAM_API_KEY"),
+		DatabaseURL:            os.Getenv("DATABASE_URL"),
+		AuthMode:               getenv("AUTH_MODE", "static"),
+		RateLimitRPS:           getFloat("RATE_LIMIT_RPS", 5),
+		RateLimitBurst:         getInt("RATE_LIMIT_BURST", 20),
+		GuardrailsMode:         strings.ToLower(getenv("GUARDRAILS_MODE", GuardrailsModeLog)),
+		InjectionThreshold:     getFloat("GUARDRAILS_INJECTION_THRESHOLD", 2.0),
+		InjectionClassifierURL: os.Getenv("INJECTION_CLASSIFIER_URL"),
+		InjectionMLBlock:       getFloat("GUARDRAILS_INJECTION_ML_BLOCK", 0.9),
+		InjectionMLTimeoutMs:   getInt("INJECTION_CLASSIFIER_TIMEOUT_MS", 2000),
 	}
 
 	if c.GuardrailsMode != GuardrailsModeBlock {
